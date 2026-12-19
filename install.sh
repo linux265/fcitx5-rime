@@ -62,6 +62,7 @@ NO_FONT=false
 NO_RESTART=false
 FORCE=false
 UNINSTALL=false
+ASSUME_YES=false
 RIME_SRC=""
 RIME_URL=""
 RIME_SRC_DIR=""
@@ -188,6 +189,7 @@ fcitx5 + Rime（雾凇拼音）跨发行版安装脚本
 
 选项:
   -n, --dry-run        只预览将要执行的改动，不做任何修改
+  -y, --yes            预留参数（当前脚本无交互提示）
       --skip-deps      不安装系统软件包，只配置用户目录
                        （无 root、容器、不可变系统或已手动装包时使用）
       --no-font        不安装中文字体
@@ -326,7 +328,47 @@ install_optional_pkgs() {
     local -a missing=()
     local p
     for p in "${optional[@]}"; do
-        pkg_installed "$p" || missing+=("$p")
+        pkg_installed "$p" && continue
+        # 预检查可用性：避免源缺包时刷屏报错；dry-run 未刷新索引时结果可能不准
+        case "$PM" in
+            apt)
+                if ! apt-cache show "$p" >/dev/null 2>&1; then
+                    warn "仓库中未找到可选依赖，跳过: $p"
+                    continue
+                fi
+                ;;
+            pacman)
+                if ! pacman -Si "$p" >/dev/null 2>&1; then
+                    warn "仓库中未找到可选依赖，跳过: $p"
+                    continue
+                fi
+                ;;
+            dnf)
+                if ! dnf info "$p" >/dev/null 2>&1; then
+                    warn "仓库中未找到可选依赖，跳过: $p"
+                    continue
+                fi
+                ;;
+            zypper)
+                if ! zypper info "$p" >/dev/null 2>&1; then
+                    warn "仓库中未找到可选依赖，跳过: $p"
+                    continue
+                fi
+                ;;
+            apk)
+                if ! apk search -e "$p" >/dev/null 2>&1; then
+                    warn "仓库中未找到可选依赖，跳过: $p"
+                    continue
+                fi
+                ;;
+            xbps)
+                if ! xbps-query -Rs "^${p}$" >/dev/null 2>&1; then
+                    warn "仓库中未找到可选依赖，跳过: $p"
+                    continue
+                fi
+                ;;
+        esac
+        missing+=("$p")
     done
     [ "${#missing[@]}" -gt 0 ] || return 0
 
@@ -414,7 +456,8 @@ install_dependencies() {
     case "$PM" in
         apt)
             required=(fcitx5 fcitx5-rime)
-            optional=(fcitx5-config-qt fcitx5-frontend-gtk2 fcitx5-frontend-gtk3
+            optional=(fcitx5-chinese-addons fcitx5-config-qt fcitx5-configtool
+                      fcitx5-frontend-gtk2 fcitx5-frontend-gtk3
                       fcitx5-frontend-gtk4 fcitx5-frontend-qt5 fcitx5-frontend-qt6
                       librime-bin librime-plugin-lua librime-plugin-octagram
                       librime-plugin-charcode im-config unzip fontconfig)
@@ -422,29 +465,29 @@ install_dependencies() {
             ;;
         dnf)
             required=(fcitx5 fcitx5-rime)
-            optional=(fcitx5-configtool fcitx5-gtk fcitx5-qt fcitx5-autostart
-                      librime-tools librime-lua librime-octagram unzip fontconfig)
+            optional=(fcitx5-chinese-addons fcitx5-configtool fcitx5-gtk fcitx5-qt fcitx5-autostart
+                      librime-tools librime-lua librime-octagram im-chooser unzip fontconfig)
             FONT_PKGS=(google-noto-sans-cjk-ttc-fonts wqy-microhei-fonts)
             ;;
         pacman)
             required=(fcitx5 fcitx5-rime)
-            optional=(fcitx5-configtool fcitx5-gtk fcitx5-qt librime unzip fontconfig)
+            optional=(fcitx5-chinese-addons fcitx5-configtool fcitx5-gtk fcitx5-qt librime unzip fontconfig)
             FONT_PKGS=(noto-fonts-cjk wqy-microhei)
             ;;
         zypper)
             required=(fcitx5 fcitx5-rime)
-            optional=(fcitx5-configtool fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6
+            optional=(fcitx5-chinese-addons fcitx5-configtool fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6
                       librime-tools unzip fontconfig)
             FONT_PKGS=(noto-sans-cjk-fonts noto-sans-sc-fonts wqy-microhei-fonts)
             ;;
         apk)
             required=(fcitx5 fcitx5-rime)
-            optional=(fcitx5-configtool fcitx5-gtk fcitx5-qt unzip fontconfig)
+            optional=(fcitx5-chinese-addons fcitx5-configtool fcitx5-gtk fcitx5-qt unzip fontconfig)
             FONT_PKGS=(font-noto-cjk font-wqy-microhei)
             ;;
         xbps)
             required=(fcitx5 fcitx5-rime)
-            optional=(fcitx5-configtool fcitx5-gtk fcitx5-qt librime unzip fontconfig)
+            optional=(fcitx5-chinese-addons fcitx5-configtool fcitx5-gtk fcitx5-qt librime unzip fontconfig)
             FONT_PKGS=(noto-fonts-cjk-ttc noto-fonts-cjk wqy-microhei)
             ;;
     esac
@@ -957,6 +1000,12 @@ detect_env_mode() {
             *gnome*|*unity*) ENV_MODE="gnome-wayland" ;;
             *) ENV_MODE="wayland" ;;
         esac
+    elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        case "$lower" in
+            *kde*|*plasma*) ENV_MODE="kde-wayland" ;;
+            *gnome*|*unity*) ENV_MODE="gnome-wayland" ;;
+            *) ENV_MODE="wayland" ;;
+        esac
     else
         ENV_MODE="x11"
     fi
@@ -967,12 +1016,18 @@ build_env_pairs() {
     ENV_VALS=()
     case "$ENV_MODE" in
         kde-wayland)
-            ENV_KEYS=(XMODIFIERS)
-            ENV_VALS=('@im=fcitx')
+            # KDE Wayland 虚拟键盘前端通常不需要手动设置 GTK/QT_IM_MODULE。
+            ENV_KEYS=(XMODIFIERS QT_IM_MODULE)
+            ENV_VALS=('@im=fcitx' fcitx)
             ;;
         gnome-wayland)
-            ENV_KEYS=(GTK_IM_MODULE QT_IM_MODULE QT_IM_MODULES XMODIFIERS SDL_IM_MODULE GLFW_IM_MODULE INPUT_METHOD)
-            ENV_VALS=(fcitx fcitx 'wayland;fcitx' '@im=fcitx' fcitx ibus fcitx)
+            # Wayland 下避免设置 GTK_IM_MODULE，以免 GTK 退回旧 IM 路径。
+            ENV_KEYS=(QT_IM_MODULE QT_IM_MODULES XMODIFIERS SDL_IM_MODULE GLFW_IM_MODULE INPUT_METHOD)
+            ENV_VALS=(fcitx 'wayland;fcitx' '@im=fcitx' fcitx ibus fcitx)
+            ;;
+        wayland)
+            ENV_KEYS=(QT_IM_MODULE XMODIFIERS SDL_IM_MODULE GLFW_IM_MODULE INPUT_METHOD)
+            ENV_VALS=(fcitx '@im=fcitx' fcitx ibus fcitx)
             ;;
         *)
             ENV_KEYS=(GTK_IM_MODULE QT_IM_MODULE XMODIFIERS SDL_IM_MODULE GLFW_IM_MODULE INPUT_METHOD)
@@ -1068,6 +1123,60 @@ configure_im_config() {
     run im-config -n fcitx5 || warn "im-config 设置失败，环境变量配置仍然有效"
 }
 
+disable_ibus_autostart() {
+    local f base disabled
+    local -a candidates=(
+        "$CONFIG_HOME/autostart/org.freedesktop.IBus.Panel.desktop"
+        "$CONFIG_HOME/autostart/org.freedesktop.IBus.session.GNOME.desktop"
+        "$CONFIG_HOME/autostart/ibus-daemon.desktop"
+    )
+    # 也处理其他常见 IBus autostart 文件名
+    local extra
+    for extra in "$CONFIG_HOME"/autostart/*ibus*.desktop "$CONFIG_HOME"/autostart/*IBus*.desktop; do
+        [ -e "$extra" ] && candidates+=("$extra")
+    done
+
+    local seen=" "
+    for f in "${candidates[@]}"; do
+        [ -f "$f" ] || continue
+        [[ "$seen" == *" $f "* ]] && continue
+        seen+=" $f "
+        base=$(basename -- "$f")
+        disabled="${f}.disabled-by-fcitx5-rime"
+        if $DRY_RUN; then
+            info "[dry-run] 禁用 IBus 自启动: $f"
+            continue
+        fi
+        mkdir -p -- "$STATE_DIR"
+        if mv -- "$f" "$disabled"; then
+            printf '%s\n' "$f" >> "$STATE_DIR/ibus-autostart.disabled.list"
+            ok "已禁用 IBus 自启动: $base（已改名为 $(basename -- "$disabled")）"
+        else
+            warn "无法禁用 IBus 自启动: $f"
+        fi
+    done
+}
+
+print_wm_autostart_hint() {
+    local desktop lower
+    desktop="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-}}"
+    lower=$(printf '%s' "$desktop" | tr '[:upper:]' '[:lower:]')
+    case "$lower" in
+        *i3*)
+            warn "i3 通常不读取 XDG autostart，请手动添加: exec_always --no-startup-id fcitx5 -d"
+            ;;
+        *sway*)
+            warn "Sway 通常不读取 XDG autostart，请手动添加: exec fcitx5 -d"
+            ;;
+        *hyprland*)
+            warn "Hyprland 请手动添加: exec-once = fcitx5 -d"
+            ;;
+        *openbox*)
+            warn "Openbox 请手动添加到 ~/.config/openbox/autostart: fcitx5 -d &"
+            ;;
+    esac
+}
+
 configure_autostart() {
     local autostart="$CONFIG_HOME/autostart/org.fcitx.Fcitx5.desktop"
 
@@ -1111,7 +1220,9 @@ configure_environment() {
     write_shell_profile_blocks
     write_plasma_env
     configure_im_config
+    disable_ibus_autostart
     configure_autostart
+    print_wm_autostart_hint
 }
 
 # ----------------------------- 启动 / 验证 ----------------------------------
@@ -1244,6 +1355,27 @@ remove_block_from() {
     fi
 }
 
+restore_ibus_autostart() {
+    local list="$STATE_DIR/ibus-autostart.disabled.list"
+    [ -f "$list" ] || return 0
+    local orig disabled
+    while IFS= read -r orig || [ -n "$orig" ]; do
+        [ -n "$orig" ] || continue
+        disabled="${orig}.disabled-by-fcitx5-rime"
+        if [ -f "$disabled" ] && [ ! -f "$orig" ]; then
+            if $DRY_RUN; then
+                info "[dry-run] 恢复 IBus 自启动: $orig"
+            else
+                mv -- "$disabled" "$orig"
+                ok "已恢复 IBus 自启动: $(basename -- "$orig")"
+            fi
+        fi
+    done < "$list"
+    if ! $DRY_RUN; then
+        rm -f -- "$list"
+    fi
+}
+
 uninstall_all() {
     info "卸载 fcitx5 + Rime（雾凇）用户配置"
     info "系统软件包不会被自动卸载。"
@@ -1276,6 +1408,7 @@ uninstall_all() {
     remove_marked_file "$CONFIG_HOME/autostart/org.fcitx.Fcitx5.desktop" "Generated by fcitx5-rime installer"
     remove_block_from "$HOME/.xprofile"
     remove_block_from "$HOME/.profile"
+    restore_ibus_autostart
 
     if [ -f "$STATE_DIR/xinputrc.orig" ]; then
         if $DRY_RUN; then
@@ -1329,6 +1462,7 @@ main() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             -n|--dry-run) DRY_RUN=true ;;
+            -y|--yes)     ASSUME_YES=true ;;
             --skip-deps)  SKIP_DEPS=true ;;
             --no-font)    NO_FONT=true ;;
             --no-restart) NO_RESTART=true ;;

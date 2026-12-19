@@ -27,7 +27,7 @@
 1. **检测系统与包管理器**（支持 apt/dnf/pacman/zypper/apk/xbps）。
 2. **安装系统依赖**（可用 `--skip-deps` 跳过）：
    - 必装：`fcitx5`、`fcitx5-rime`
-   - 可选：配置工具、GTK/Qt 前端模块、librime 插件、`im-config`、`unzip`、`fontconfig` 等
+   - 可选：`fcitx5-chinese-addons`、配置工具、GTK/Qt 前端模块、librime 插件、`im-config`、`unzip`、`fontconfig` 等（缺包会自动跳过）
    - 若系统缺少中文字体，会尝试安装 Noto CJK / 文泉驿字体
 3. **安装雾凇拼音**到用户目录：`~/.local/share/fcitx5/rime`
    - 来源优先级：`--rime-dir` 指定源 > 内置 `vendor/` 目录/压缩包 > `--rime-url`/内置下载地址
@@ -45,6 +45,8 @@
    - 在 `~/.xprofile` / `~/.profile` 中维护带标记的配置块（可安全卸载）
    - KDE 环境下写入 `~/.config/plasma-workspace/env/fcitx5.sh`
    - 必要时配置 `im-config` 与用户级 autostart
+   - 检测并禁用用户级 IBus 自启动冲突（卸载时可恢复）
+   - 对 i3/sway/Hyprland/Openbox 给出手动自启动提示
 7. **预编译词典/重启 fcitx5**（图形会话下）并输出检查结果。
 
 ## 支持的发行版
@@ -91,13 +93,14 @@ bash install.sh --uninstall
 | 参数 | 说明 |
 |---|---|
 | `-n, --dry-run` | 只预览，不做任何修改 |
+| `-y, --yes` | 预留参数（当前脚本无交互提示） |
 | `--skip-deps` | 跳过系统软件包安装，只配置用户目录 |
 | `--no-font` | 不安装中文字体 |
 | `--no-restart` | 安装后不自动重启 fcitx5 |
 | `--force` | 覆盖已有 Rime 自定义配置；备份失败时也继续（谨慎） |
 | `--rime-dir PATH` | 使用本地 rime-ice 目录或 `full.zip`/`tar.gz` |
 | `--rime-url URL` | 从指定地址下载 rime-ice |
-| `--uninstall` | 卸载脚本写入的用户配置 |
+| `--uninstall` | 卸载脚本写入的用户配置（含恢复被禁用的 IBus 自启动） |
 | `-h, --help` | 查看帮助 |
 
 ## 安装后验证
